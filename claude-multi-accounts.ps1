@@ -1,5 +1,5 @@
 # claude-multi-accounts: pick which Claude account `claude` starts with, and see each account's live usage.
-# Called by the `claude` function in your PowerShell profile and the `claude` doskey macro in CMD.
+# Called by the `claude` function in your PowerShell profiles and ~/.bashrc, and the `claude` doskey macro in CMD.
 # All arguments pass through to Claude Code unchanged, e.g. `claude --resume`.
 #
 # This file is ASCII on purpose: Windows PowerShell 5.1 reads BOM-less scripts as ANSI,
