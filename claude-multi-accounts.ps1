@@ -78,6 +78,18 @@ function Test-TokenFresh($creds) {
     $creds -and $creds.accessToken -and ((Get-ExpiresAt $creds) -gt [DateTimeOffset]::UtcNow.AddMinutes(2))
 }
 
+# Every sign-in ends on a fixed date, about four weeks after it. Claude Code keeps it in
+# refreshTokenExpiresAt, never moves it later on a renewal, and counts the account as signed out then.
+function Get-SignInEnd($creds) {
+    if (-not $creds -or -not $creds.refreshTokenExpiresAt) { return $null }
+    try { return [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$creds.refreshTokenExpiresAt) } catch { return $null }
+}
+
+function Test-SignedIn($creds) {
+    $end = Get-SignInEnd $creds
+    return [bool]($creds -and $creds.refreshToken -and -not ($end -and $end -le [DateTimeOffset]::UtcNow))
+}
+
 # ---------------------------------------------------------------- state
 function ConvertTo-Hash($o) {
     $h = [ordered]@{}
@@ -248,7 +260,7 @@ function Start-Refresh($a) {
 }
 
 # Writes new tokens into .credentials.json, changing only the three token fields in claudeAiOauth.
-function Write-Tokens($dir, $access, $refresh, [int64]$expiresAt) {
+function Write-Tokens($dir, $access, $refresh, [int64]$expiresAt, [int64]$endAt = 0) {
     $path = Join-Path $dir '.credentials.json'
     $lock = Join-Path $dir '.storage-write.lock'
     # Claude Code holds this lock for a moment only. Still taken after 3 s means a leftover lock, and
@@ -271,6 +283,11 @@ function Write-Tokens($dir, $access, $refresh, [int64]$expiresAt) {
         $new = [regex]::Replace($obj, '"accessToken"\s*:\s*"[^"]*"', ('"accessToken":"' + $access + '"'))
         $new = [regex]::Replace($new, '"refreshToken"\s*:\s*"[^"]*"', ('"refreshToken":"' + $refresh + '"'))
         $new = [regex]::Replace($new, '"expiresAt"\s*:\s*\d+', ('"expiresAt":' + $expiresAt))
+        # Like Claude Code: the sign-in end can only move earlier, never later.
+        $m = [regex]::Match($new, '"refreshTokenExpiresAt"\s*:\s*(\d+)')
+        if ($endAt -gt 0 -and $m.Success -and [int64]$m.Groups[1].Value -gt $endAt) {
+            $new = $new.Remove($m.Index, $m.Length).Insert($m.Index, '"refreshTokenExpiresAt":' + $endAt)
+        }
         $out = $t.Substring(0, $open) + $new + $t.Substring($end + 1)
         $tmp = "$path.claude-multi-accounts.tmp"
         [IO.File]::WriteAllText($tmp, $out, (New-Object Text.UTF8Encoding $false))
@@ -289,7 +306,8 @@ function Start-Fetch($a, $token) {
 function Start-Live($a) {
     $a._phase = 'idle'; $a.live = 'loading'; $a.usageStale = $false
     $creds = Read-Creds $a.dir
-    $a.signedIn = [bool]($creds -and $creds.refreshToken)
+    $a.signedIn = Test-SignedIn $creds
+    $a._end = Get-SignInEnd $creds
     if (-not $a.signedIn) { $a.live = 'out'; return }
     $mail = Read-Email $a.dir
     if ($mail -and -not $a.email) { $a.email = $mail }
@@ -332,7 +350,8 @@ function Update-Live {
             if ($r -and $r.access_token) {
                 $refresh = if ($r.refresh_token) { [string]$r.refresh_token } else { [string](Read-Creds $a.dir).refreshToken }
                 $exp = [DateTimeOffset]::UtcNow.AddSeconds([double]$r.expires_in).ToUnixTimeMilliseconds()
-                $ok = Write-Tokens $a.dir ([string]$r.access_token) $refresh $exp
+                $end = if ($r.refresh_token_expires_in) { [DateTimeOffset]::UtcNow.AddSeconds([double]$r.refresh_token_expires_in).ToUnixTimeMilliseconds() } else { 0 }
+                $ok = Write-Tokens $a.dir ([string]$r.access_token) $refresh $exp $end
             }
             Exit-Lock $a._lock; $a._lock = $null
             if ($ok) { Start-Fetch $a ([string]$r.access_token) } else { $a._phase = 'idle'; $a.live = 'failed'; $changed = $true }
@@ -445,6 +464,18 @@ function Get-ResetNote($a, $five, $week) {
     return "free at $(Format-When $last)"
 }
 
+# In its last 7 days a sign-in shows when it ends, small in the top right of the card frame
+# ("sign-in 5d"), amber from the day before. Returns $null outside that window.
+function Get-EndNote($a) {
+    if (-not $a._end -or $a.live -eq 'out') { return $null }
+    $left = $a._end - [DateTimeOffset]::Now
+    if ($left.TotalSeconds -le 0) { return $null }
+    $days = ($a._end.ToLocalTime().Date - [DateTime]::Today).Days
+    if ($days -gt 7) { return $null }
+    $txt = if ($days -ge 1) { "$($days)d" } else { "$([int][Math]::Max(1, [Math]::Ceiling($left.TotalHours)))h" }
+    return @{ text = " sign-in $txt "; urgent = ($days -le 1) }
+}
+
 # Every account is a card: a rounded frame, plan and note in the head, one thin line per limit.
 # The selected card gets an orange frame. Returns a list of lines.
 function Get-Rows($i, $sel) {
@@ -458,7 +489,14 @@ function Get-Rows($i, $sel) {
     $note = Get-ResetNote $a $five $week
     $lines = New-Object System.Collections.ArrayList
 
-    $t = New-Line; Add-Piece $t $bc ('  ' + $G.tl + ($G.light * ($w - 2)) + $G.tr); [void]$lines.Add($t)
+    $t = New-Line
+    $end = Get-EndNote $a
+    if ($end) {
+        Add-Piece $t $bc ('  ' + $G.tl + ($G.light * ($w - 4 - $end.text.Length)))
+        Add-Piece $t $(if ($end.urgent) { $C.amber } else { $C.grey }) $end.text
+        Add-Piece $t $bc (($G.light * 2) + $G.tr)
+    } else { Add-Piece $t $bc ('  ' + $G.tl + ($G.light * ($w - 2)) + $G.tr) }
+    [void]$lines.Add($t)
     $editing = ($script:Edit -eq $i)
     $title = if ($editing) { "$($i + 1)  $($script:EditText)$($G.caret)" } elseif ($a.name) { "$($i + 1)  $($a.name)" } else { "$($i + 1)  $plan" }
     $planAfter = if (($a.name -or $editing) -and $plan) { "  $plan" } else { '' }
@@ -760,7 +798,7 @@ try {
         Set-ConfigEnv $account.dir
         $creds = Read-Creds $account.dir
         $mail = Read-Email $account.dir
-        $needLogin = -not ($creds -and $creds.refreshToken) -or ($account.email -and $mail -and $mail -ne $account.email)
+        $needLogin = -not (Test-SignedIn $creds) -or ($account.email -and $mail -and $mail -ne $account.email)
         if ($needLogin -and -not $quiet) {
             # Signed out, or another account ended up in this folder: sign in again and check who it is.
             if ($account.email) { & $script:Claude auth login --claudeai --email $account.email } else { & $script:Claude auth login --claudeai }

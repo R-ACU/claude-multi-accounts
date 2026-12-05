@@ -51,6 +51,8 @@ Accounts you are already signed in to are picked up on the first start: `~\.clau
 
 If a sign-in expires, the card says **signed out**. Select it and press Enter to sign in again; claude-multi-accounts checks that the browser signed in to the same account and not another one.
 
+Anthropic ends every sign-in about four weeks after it, however often it is renewed. In its last 7 days the card shows the time left in the top right of its frame (`sign-in 5d`), in amber from the day before.
+
 ## How it works
 
 - Each account is its own Claude Code config folder (`~\.claude`, `~\.claude-2`, ...), started with `CLAUDE_CONFIG_DIR`, the variable Claude Code itself reads. Shared parts link back to `~\.claude` (junctions for folders, hard links for files), so nothing exists twice.
