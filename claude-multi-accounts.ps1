@@ -197,6 +197,10 @@ Add-Type -AssemblyName System.Net.Http
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $Http = New-Object System.Net.Http.HttpClient
 $Http.Timeout = [TimeSpan]::FromSeconds(8)
+# Token renewals get more time. Once Anthropic has answered, the old refresh token is spent, so giving
+# up early on our side would throw away the only one that still works.
+$TokenHttp = New-Object System.Net.Http.HttpClient
+$TokenHttp.Timeout = [TimeSpan]::FromSeconds(30)
 $UserAgent = "claude-multi-accounts/$Version"
 
 function Send-Get($url, $token) {
@@ -238,7 +242,7 @@ function Start-Refresh($a) {
     $m = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Post), $TokenUrl
     $m.Content = New-Object System.Net.Http.StringContent $body, ([Text.Encoding]::UTF8), 'application/json'
     [void]$m.Headers.TryAddWithoutValidation('User-Agent', $UserAgent)
-    $a._refresh = $Http.SendAsync($m)
+    $a._refresh = $TokenHttp.SendAsync($m)
     $a._phase = 'refresh'
     return $true
 }
@@ -247,7 +251,9 @@ function Start-Refresh($a) {
 function Write-Tokens($dir, $access, $refresh, [int64]$expiresAt) {
     $path = Join-Path $dir '.credentials.json'
     $lock = Join-Path $dir '.storage-write.lock'
-    if (-not (Enter-Lock $lock 10)) { return $false }
+    # Claude Code holds this lock for a moment only. Still taken after 3 s means a leftover lock, and
+    # writing anyway beats losing the new tokens: the old refresh token no longer works.
+    $locked = Enter-Lock $lock 30
     try {
         $t = [IO.File]::ReadAllText($path)
         $start = $t.IndexOf('"claudeAiOauth"')
@@ -271,7 +277,7 @@ function Write-Tokens($dir, $access, $refresh, [int64]$expiresAt) {
         [IO.File]::Replace($tmp, $path, [NullString]::Value)
         return $true
     } catch { return $false }
-    finally { Exit-Lock $lock }
+    finally { if ($locked) { Exit-Lock $lock } }
 }
 
 function Start-Fetch($a, $token) {
@@ -355,7 +361,19 @@ function Update-Live {
     return $changed
 }
 
+# A renewal that has gone out must be saved before the script moves on. Anthropic retires the old
+# refresh token as soon as it answers, so a dropped answer leaves a dead token in .credentials.json
+# and Claude Code signs the account out the next time it renews it.
+function Complete-Refreshes {
+    $pending = @($script:Accounts | Where-Object { $_._phase -eq 'refresh' -and $_._refresh })
+    if (-not $pending.Count) { return }
+    $tasks = [System.Threading.Tasks.Task[]]@($pending | ForEach-Object { $_._refresh })
+    try { [void][System.Threading.Tasks.Task]::WaitAll($tasks, 35000) } catch {}
+    [void](Update-Live)
+}
+
 function Stop-Live {
+    Complete-Refreshes
     foreach ($a in $script:Accounts) { if ($a._lock) { Exit-Lock $a._lock; $a._lock = $null } }
 }
 
@@ -711,6 +729,8 @@ if ($quiet) {
                 continue
             }
             if ($r.action -eq 'add') {
+                # The sign-in can take minutes; don't keep a renewal (and Claude's lock) waiting that long.
+                Complete-Refreshes
                 [Console]::Write("$E[?25h"); [Console]::TreatControlCAsInput = $false
                 $new = Add-Account
                 [Console]::TreatControlCAsInput = $true; [Console]::Write("$E[?25l")
