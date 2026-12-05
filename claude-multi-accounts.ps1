@@ -1,6 +1,5 @@
 # claude-multi-accounts: pick which Claude account `claude` starts with, and see each account's live usage.
-# Called by the `claude` function in your PowerShell profile, the `claude` doskey macro in CMD and,
-# for every other shell, the `claude` shims in bin\ that the installer puts first on your user PATH.
+# Called by the `claude` function in your PowerShell profiles and ~/.bashrc, and the `claude` doskey macro in CMD.
 # All arguments pass through to Claude Code unchanged, e.g. `claude --resume`.
 #
 # This file is ASCII on purpose: Windows PowerShell 5.1 reads BOM-less scripts as ANSI,
@@ -39,10 +38,7 @@ function Test-SameDir($a, $b) { ([string]$a).TrimEnd('\', '/') -eq ([string]$b).
 
 function Find-Claude {
     if ($env:CLAUDE_ACCOUNTS_CLAUDE) { return $env:CLAUDE_ACCOUNTS_CLAUDE }
-    # Skip the installer's own `claude` shims (bin next to this script), or we would start ourselves again.
-    $shims = (Join-Path $PSScriptRoot 'bin').TrimEnd('\') + '\'
-    $c = Get-Command claude -CommandType Application -All -ErrorAction SilentlyContinue |
-         Where-Object { -not $_.Source.StartsWith($shims, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    $c = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) { return $c.Source }
     foreach ($p in (Join-Path $env:USERPROFILE '.local\bin\claude.exe'), (Join-Path $env:APPDATA 'npm\claude.cmd')) {
         if (Test-Path -LiteralPath $p) { return $p }
