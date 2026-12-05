@@ -58,7 +58,7 @@ If a sign-in expires, the card says **signed out**. Select it and press Enter to
 - Access tokens expire after a few hours. To show live numbers for accounts you have not used in a while, claude-multi-accounts renews them the way Claude Code does, and takes Claude Code's own lock files first, so it never collides with a running session.
 - Nothing is sent anywhere except those requests to Anthropic. The account list lives in `~\.claude-multi-accounts.json`.
 
-Works in PowerShell and CMD, also inside Windows Terminal. No admin rights needed. The installer puts one script in `%LOCALAPPDATA%\claude-multi-accounts`, adds a `claude` function to your PowerShell profile and a `claude` macro for CMD.
+Works in every Windows terminal: Windows PowerShell, PowerShell 7, CMD, Windows Terminal, the terminals in VS Code and other editors, and Git Bash. No admin rights needed. The installer puts one script in `%LOCALAPPDATA%\claude-multi-accounts`, adds a `claude` function to your PowerShell profiles (5.1 and 7) and a `claude` macro for CMD. For every other shell, including PowerShell started without a profile or with a blocked execution policy, it puts small `claude` shims in `%LOCALAPPDATA%\claude-multi-accountsin` at the front of your user PATH. Open a new terminal after installing so it picks up the new PATH.
 
 ## Uninstall
 
