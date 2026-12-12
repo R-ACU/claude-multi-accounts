@@ -101,7 +101,7 @@ function Save-State {
     $out = [ordered]@{ version = 1; last = $script:State.last; accounts = @() }
     foreach ($a in $script:Accounts) {
         $o = [ordered]@{}
-        foreach ($k in 'dir', 'name', 'email', 'shared', 'plan', 'paid', 'five', 'fiveReset', 'week', 'weekReset', 'checkedAt') { $o[$k] = $a[$k] }
+        foreach ($k in 'dir', 'name', 'email', 'shared', 'plan', 'paid', 'five', 'fiveReset', 'week', 'weekReset', 'subStart', 'checkedAt') { $o[$k] = $a[$k] }
         $out.accounts += $o
     }
     $json = $out | ConvertTo-Json -Depth 5
@@ -112,7 +112,7 @@ function Save-State {
 
 function New-Account($dir, $shared) {
     [ordered]@{ dir = $dir; name = ''; email = (Read-Email $dir); shared = [bool]$shared; plan = ''; paid = $false
-                five = $null; fiveReset = $null; week = $null; weekReset = $null; checkedAt = $null }
+                five = $null; fiveReset = $null; week = $null; weekReset = $null; subStart = $null; checkedAt = $null }
 }
 
 # First run: pick up every Claude config folder that is already signed in.
@@ -141,7 +141,7 @@ function Import-State {
             foreach ($a in @($raw.accounts)) {
                 if (-not $a -or -not $a.dir) { continue }
                 $h = ConvertTo-Hash $a
-                foreach ($k in 'fiveReset', 'weekReset', 'checkedAt') { $h[$k] = ConvertTo-Iso $h[$k] }
+                foreach ($k in 'fiveReset', 'weekReset', 'subStart', 'checkedAt') { $h[$k] = ConvertTo-Iso $h[$k] }
                 [void]$script:Accounts.Add($h)
             }
             return
@@ -363,6 +363,9 @@ function Update-Live {
                 $a.plan = Get-PlanName $p
                 if ($a.plan -ne 'Free') { $a.paid = $true }
                 if ($p.account.email) { $a.email = [string]$p.account.email }
+                # Anthropic gives no renewal date, only when the subscription started; the card counts on from it monthly.
+                $o = $p.organization
+                $a.subStart = if ($a.plan -ne 'Free' -and $o.subscription_created_at -and ([string]$o.subscription_status -match '^(active|trialing)$')) { ConvertTo-Iso $o.subscription_created_at } else { $null }
             }
             $a.usageStale = -not $u
             if ($u) {
@@ -455,13 +458,34 @@ function Add-Line($line, $pct, $sel, $stale, [int]$width) {
 }
 
 function Get-ResetNote($a, $five, $week) {
-    if ($a.live -eq 'failed' -or $a.usageStale) { if ($a.checkedAt) { return "as of $(Format-Age $a.checkedAt)" } return '' }
-    $resets = @()
-    if ($five -ge 100 -and $a.fiveReset) { $resets += $a.fiveReset }
-    if ($week -ge 100 -and $a.weekReset) { $resets += $a.weekReset }
-    if (-not $resets.Count) { return '' }
-    $last = $resets | Sort-Object { Get-Time $_ } | Select-Object -Last 1
-    return "free at $(Format-When $last)"
+    if ($a.live -eq 'failed' -or $a.usageStale) { if ($a.checkedAt) { return "as of $(Format-Age $a.checkedAt)" } }
+    return ''
+}
+
+# The next monthly renewal, counted on from the day the subscription started. A start on the 31st
+# renews on the last day of shorter months, the way Stripe bills. Returns $null without a start.
+function Get-Renewal($iso) {
+    $t = Get-Time $iso
+    if (-not $t) { return $null }
+    $t = $t.ToLocalTime(); $now = [DateTimeOffset]::Now
+    for ($k = 1; $k -le 1200; $k++) {
+        $m = $t.AddMonths($k)
+        $day = [Math]::Min($t.Day, [DateTime]::DaysInMonth($m.Year, $m.Month))
+        $c = [DateTimeOffset](New-Object DateTime ($m.Year, $m.Month, $day, $t.Hour, $t.Minute, $t.Second, [DateTimeKind]::Local))
+        if ($c -gt $now) { return $c }
+    }
+    return $null
+}
+
+# Small in the bottom right of the card frame, opposite the sign-in end at the top: "renews Dec 19".
+function Get-RenewNote($a) {
+    if ($a.live -eq 'out' -or $a.plan -eq 'Free') { return $null }
+    $r = Get-Renewal $a.subStart
+    if (-not $r) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $d = ($r.LocalDateTime.Date - [DateTime]::Today).Days
+    $txt = if ($d -le 0) { 'today' } elseif ($d -eq 1) { 'tomorrow' } else { $r.ToString('MMM d', $inv) }
+    return " renews $txt "
 }
 
 # In its last 7 days a sign-in shows when it ends, small in the top right of the card frame
@@ -519,15 +543,26 @@ function Get-Rows($i, $sel) {
     if ($msg) {
         $r = New-Line; Add-Piece $r $bc "  $($G.v) "; Add-Piece $r $msgCol $msg.PadRight($w - 4); Add-Piece $r $bc " $($G.v)"; [void]$lines.Add($r)
     } else {
-        foreach ($lim in @(@('5h  ', $five), @('week', $week))) {
+        foreach ($lim in @(@('5h  ', $five, $a.fiveReset), @('week', $week, $a.weekReset))) {
             if ($null -eq $lim[1]) { continue }
             $r = New-Line; Add-Piece $r $bc "  $($G.v) "
             Add-Piece $r $C.grey "$($lim[0])  "
-            Add-Line $r $lim[1] $sel $stale ($w - 17)
+            Add-Line $r $lim[1] $sel $stale ($w - 28)
+            # When this limit frees up again; red while it is full. Nothing while its window has not started.
+            $when = if ($lim[2] -and $lim[1] -gt 0) { Format-When $lim[2] } else { '' }
+            $wc = if ($stale) { $C.dark } elseif ($lim[1] -ge 100) { $C.red } elseif ($sel) { $C.grey } else { $C.dark }
+            Add-Piece $r $wc ($when.PadLeft(11))
             Add-Piece $r $bc "  $($G.v)"; [void]$lines.Add($r)
         }
     }
-    $b = New-Line; Add-Piece $b $bc ('  ' + $G.bl + ($G.light * ($w - 2)) + $G.br); [void]$lines.Add($b)
+    $b = New-Line
+    $renew = Get-RenewNote $a
+    if ($renew) {
+        Add-Piece $b $bc ('  ' + $G.bl + ($G.light * ($w - 4 - $renew.Length)))
+        Add-Piece $b $C.dark $renew
+        Add-Piece $b $bc (($G.light * 2) + $G.br)
+    } else { Add-Piece $b $bc ('  ' + $G.bl + ($G.light * ($w - 2)) + $G.br) }
+    [void]$lines.Add($b)
     return , $lines
 }
 
@@ -676,7 +711,8 @@ function Add-Account {
     $old = $env:CLAUDE_CONFIG_DIR
     Set-ConfigEnv $dir
     try {
-        & $script:Claude auth login --claudeai
+        # Out-Host: the login's text belongs on screen, not in this function's return value.
+        & $script:Claude auth login --claudeai | Out-Host
         $st = Get-AuthStatus
     } finally { if ($null -ne $old) { $env:CLAUDE_CONFIG_DIR = $old } else { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } }
 

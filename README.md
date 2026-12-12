@@ -20,8 +20,9 @@ If you have more than one Claude subscription (work and personal, or a second pl
 
 ## Features
 
-- **Live usage per account.** The 5-hour window and the weekly limit for every account, fetched from Anthropic when you start. Plans without a 5-hour window, like Ultra, only show the week. A full account tells you when it frees up again.
+- **Live usage per account.** The 5-hour window and the weekly limit for every account, fetched from Anthropic when you start. Plans without a 5-hour window, like Ultra, only show the week. Every limit shows when it resets, in red while it is full.
 - **Live plan.** Plan names come straight from Anthropic (Pro, Max 5x, Ultra and so on). Cancel a subscription and the account shows Free once it runs out.
+- **Renewal date.** The bottom right of each card shows when the subscription renews (`renews Dec 18`). Anthropic only reports when a subscription started, so the date is counted on monthly from there; yearly plans or a plan change can move the real date.
 - **Names you choose.** Press `r` and type a name right in the card, like Work or Personal. It shows in front of the plan.
 - **Add accounts from the menu.** Pick **+ Add account** and sign in once in the browser.
 - **Streamer-safe.** Email addresses never appear on screen unless you press `e`.
